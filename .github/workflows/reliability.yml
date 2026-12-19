@@ -1,0 +1,13 @@
+name: reliability
+on: [push, pull_request]
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p mcuboot-reliability
+      - run: cargo run -p mcuboot-reliability
+      - run: cargo test -p bootsim

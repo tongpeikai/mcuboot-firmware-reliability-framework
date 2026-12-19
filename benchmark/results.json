@@ -1,0 +1,1 @@
+{"environment":"Host Simulation","fault_cases":32,"recovery_rate":1.0,"elapsed_us":278,"p50_ns":4,"p95_ns":4,"image_bytes":65536,"reads":48,"writes":32,"erases":32,"write_amplification":2.0}

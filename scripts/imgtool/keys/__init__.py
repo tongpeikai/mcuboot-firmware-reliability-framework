@@ -1,0 +1,144 @@
+# Copyright 2017 Linaro Limited
+# Copyright 2023 Arm Limited
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Cryptographic key management for imgtool.
+"""
+
+import base64
+import binascii
+
+import click
+from cryptography.hazmat.backends import default_backend
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ec import (
+    EllipticCurvePrivateKey,
+    EllipticCurvePublicKey,
+)
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+
+from .aeskw import AESKWKey
+from .ecdsa import ECDSA256P1, ECDSA384P1, ECDSA256P1Public, ECDSA384P1Public, ECDSAUsageError
+from .ed25519 import Ed25519, Ed25519Public, Ed25519UsageError
+from .general import DigestSigner, PayloadSigner
+from .rsa import RSA, RSA_KEY_SIZES, RSAPublic, RSAUsageError
+from .x25519 import X25519, X25519Public, X25519UsageError
+
+__all__ = [
+    "DigestSigner",
+    "ECDSA256P1",
+    "ECDSA384P1",
+    "ECDSA256P1Public",
+    "ECDSA384P1Public",
+    "ECDSAUsageError",
+    "Ed25519",
+    "Ed25519Public",
+    "Ed25519UsageError",
+    "PayloadSigner",
+    "RSA",
+    "RSA_KEY_SIZES",
+    "RSAPublic",
+    "RSAUsageError",
+    "X25519",
+    "X25519Public",
+    "X25519UsageError",
+    "AESKWKey",
+]
+
+
+class PasswordRequired(Exception):
+    """Raised to indicate that the key is password protected, but a
+    password was not specified."""
+
+
+def load(path, passwd=None, allow_aes=False):
+    """Try loading a key from the given path.
+      Returns None if the password wasn't specified."""
+    with open(path, 'rb') as f:
+        raw_pem = f.read()
+    try:
+        pk = serialization.load_pem_private_key(
+                raw_pem,
+                password=passwd,
+                backend=default_backend())
+    # Unfortunately, the crypto library raises unhelpful exceptions,
+    # so we have to look at the text.
+    except TypeError as e:
+        msg = str(e)
+        if "private key is encrypted" in msg and passwd is None:
+            return None
+        raise
+    except ValueError:
+        # This seems to happen if the key is a public key, let's try
+        # loading it as a public key.
+        try:
+            pk = serialization.load_pem_public_key(
+                    raw_pem,
+                    backend=default_backend())
+        except ValueError as pem_error:
+            if not allow_aes:
+                raise
+            # AES-KW keys are base64-encoded rather than PEM.
+            try:
+                kek = base64.b64decode(raw_pem.strip(), validate=True)
+            except binascii.Error:
+                raise pem_error from None
+            if len(kek) not in (16, 32):
+                raise click.UsageError(
+                    f"Invalid AES key length: {len(kek)} bytes. "
+                    "Expected 16 or 32 bytes after base64 decode."
+                ) from None
+            return AESKWKey(kek)
+
+    if isinstance(pk, RSAPrivateKey):
+        if pk.key_size not in RSA_KEY_SIZES:
+            raise Exception("Unsupported RSA key size: " + pk.key_size)
+        return RSA(pk)
+    elif isinstance(pk, RSAPublicKey):
+        if pk.key_size not in RSA_KEY_SIZES:
+            raise Exception("Unsupported RSA key size: " + pk.key_size)
+        return RSAPublic(pk)
+    elif isinstance(pk, EllipticCurvePrivateKey):
+        if pk.curve.name not in ('secp256r1', 'secp384r1'):
+            raise Exception("Unsupported EC curve: " + pk.curve.name)
+        if pk.key_size not in (256, 384):
+            raise Exception("Unsupported EC size: " + pk.key_size)
+        if pk.curve.name == 'secp256r1':
+            return ECDSA256P1(pk)
+        elif pk.curve.name == 'secp384r1':
+            return ECDSA384P1(pk)
+    elif isinstance(pk, EllipticCurvePublicKey):
+        if pk.curve.name not in ('secp256r1', 'secp384r1'):
+            raise Exception("Unsupported EC curve: " + pk.curve.name)
+        if pk.key_size not in (256, 384):
+            raise Exception("Unsupported EC size: " + pk.key_size)
+        if pk.curve.name == 'secp256r1':
+            return ECDSA256P1Public(pk)
+        elif pk.curve.name == 'secp384r1':
+            return ECDSA384P1Public(pk)
+    elif isinstance(pk, Ed25519PrivateKey):
+        return Ed25519(pk)
+    elif isinstance(pk, Ed25519PublicKey):
+        return Ed25519Public(pk)
+    elif isinstance(pk, X25519PrivateKey):
+        return X25519(pk)
+    elif isinstance(pk, X25519PublicKey):
+        return X25519Public(pk)
+    else:
+        raise Exception("Unknown key type: " + str(type(pk)))
